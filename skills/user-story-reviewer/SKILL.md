@@ -3,7 +3,7 @@ name: user-story-reviewer
 description: 'Independently review one GitHub story PR against its canonical issue and every acceptance criterion, run risk-relevant verification, request changes or sign off, and merge when repository policy permits. Use for PR QA or as the reviewer in user-story-delivery.'
 metadata:
   author: eho
-  version: '4.0.0'
+  version: '4.0.1'
 ---
 
 # User Story Reviewer
@@ -33,6 +33,8 @@ Any pushed commit invalidates sign-off. Review the new head in a fresh independe
 Immediately before approval or merge, verify that the PR remains open, non-draft, based on the expected branch, at the exact reviewed head, mergeable, and compliant with required checks and review policy.
 
 Resolve and use `scripts/approve_or_merge_pr.sh` for commit-bound approval or merge. Inspect its `--help` and pass the expected head and the repository-authorized direct merge method or queue mode. Do not enable asynchronous auto-merge.
+
+The helper distinguishes failed or pending required checks from GitHub API/authentication failures. If GitHub reports exactly that the branch has no checks or no required checks, it continues to the server-enforced merge gate; it does not treat that state as either passing CI or an authentication blocker.
 
 After merging, re-read the PR and issue. Report actual merge and closure state rather than assuming the command succeeded.
 

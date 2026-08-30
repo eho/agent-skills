@@ -52,7 +52,10 @@ if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
 fi
 
 if [ "$1" = "pr" ] && [ "$2" = "checks" ]; then
-  printf '%b\n' "${GH_REQUIRED_CHECK_LINES:-ci\tpass}"
+  printf '%b\n' "${GH_REQUIRED_CHECK_LINES-ci\tpass}"
+  if [ -n "${GH_REQUIRED_CHECK_ERROR:-}" ]; then
+    printf '%s\n' "$GH_REQUIRED_CHECK_ERROR" >&2
+  fi
   exit "${GH_REQUIRED_CHECK_STATUS:-0}"
 fi
 
@@ -87,7 +90,8 @@ reset_state() {
   : > "$CALL_LOG"
   rm -f "$HEAD_COUNT"
   unset GH_PR_STATE GH_PR_DRAFT GH_PR_HEAD GH_PR_BASE
-  unset GH_REQUIRED_CHECK_LINES GH_REQUIRED_CHECK_STATUS GH_OPTIONAL_CHECK_LINES
+  unset GH_REQUIRED_CHECK_LINES GH_REQUIRED_CHECK_STATUS GH_REQUIRED_CHECK_ERROR
+  unset GH_OPTIONAL_CHECK_LINES
   unset GH_MERGEABLE GH_MERGE_STATE GH_PR_AUTHOR GH_REVIEW_DECISION
   unset GH_MERGED_AT GH_CHANGE_HEAD_AFTER_REVIEW
   unset GH_MERGE_METHOD_ALLOWED GH_QUEUE_STATE
@@ -106,6 +110,19 @@ assert_rejected() {
     echo "Expected rejection: $*" >&2
     exit 1
   fi
+}
+
+rejection_output() {
+  local output status
+  set +e
+  output=$("$SCRIPT" 42 "$REVIEW_FILE" "$@" 2>&1)
+  status=$?
+  set -e
+  if [[ "$status" -eq 0 ]]; then
+    echo "Expected rejection: $*" >&2
+    exit 1
+  fi
+  printf '%s\n' "$output"
 }
 
 "$SCRIPT" --help >/dev/null 2>&1
@@ -127,12 +144,44 @@ assert_rejected --approve --expected-head expected-head
 
 reset_state
 export GH_REQUIRED_CHECK_LINES='ci\tfail'
-assert_rejected --approve --expected-head expected-head
+export GH_REQUIRED_CHECK_STATUS=1
+output=$(rejection_output --approve --expected-head expected-head)
+grep -Fq "required check 'ci' is fail" <<< "$output"
+if grep -Fq "Could not read required PR checks" <<< "$output"; then
+  echo "A failed CI check must not be reported as a check API failure." >&2
+  exit 1
+fi
 
 reset_state
 export GH_REQUIRED_CHECK_LINES='ci\tpending'
 export GH_REQUIRED_CHECK_STATUS=8
-assert_rejected --approve --expected-head expected-head
+output=$(rejection_output --approve --expected-head expected-head)
+grep -Fq "required check 'ci' is pending" <<< "$output"
+
+reset_state
+export GH_REQUIRED_CHECK_LINES=''
+export GH_REQUIRED_CHECK_ERROR="no checks reported on the 'feature' branch"
+export GH_REQUIRED_CHECK_STATUS=1
+export GH_MERGED_AT=2026-07-26T00:00:00Z
+"$SCRIPT" 42 "$REVIEW_FILE" --merge --expected-head expected-head \
+  --merge-method squash --allow-self-merge
+assert_log_contains "pr merge 42 --squash --match-head-commit expected-head"
+
+reset_state
+export GH_REQUIRED_CHECK_LINES=''
+export GH_REQUIRED_CHECK_ERROR="no required checks reported on the 'feature' branch"
+export GH_REQUIRED_CHECK_STATUS=1
+export GH_PR_AUTHOR=other-user
+"$SCRIPT" 42 "$REVIEW_FILE" --approve --expected-head expected-head
+assert_log_contains "event=APPROVE"
+
+reset_state
+export GH_REQUIRED_CHECK_LINES=''
+export GH_REQUIRED_CHECK_ERROR='GraphQL: Resource not accessible by personal access token'
+export GH_REQUIRED_CHECK_STATUS=1
+output=$(rejection_output --approve --expected-head expected-head)
+grep -Fq "Resource not accessible by personal access token" <<< "$output"
+grep -Fq "Could not read required PR checks (gh exit 1)." <<< "$output"
 
 reset_state
 export GH_PR_AUTHOR=other-user

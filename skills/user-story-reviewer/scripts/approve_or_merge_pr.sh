@@ -138,28 +138,51 @@ assert_identity() {
 }
 
 assert_checks_passed() {
-  local checks status name bucket
+  local checks check_error status name bucket
+  check_error=$(mktemp)
   set +e
   checks=$(
     gh pr checks "$PR_NUMBER" --required --json name,bucket --jq \
-      '.[] | [.name, .bucket] | @tsv'
+      '.[] | [.name, .bucket] | @tsv' 2>"$check_error"
   )
   status=$?
   set -e
-  if [[ "$status" -ne 0 && "$status" -ne 8 ]]; then
-    echo "Could not read PR checks." >&2
-    exit 2
-  fi
+
+  # `gh pr checks` uses a non-zero status for ordinary check failures as well
+  # as API errors. Inspect any structured rows before interpreting the status
+  # so failed CI is not misreported as an authentication or transport problem.
   while IFS=$'\t' read -r name bucket; do
     [[ -n "$name" ]] || continue
     case "$bucket" in
       pass|skipping) ;;
       *)
+        rm -f "$check_error"
         echo "Refusing approval or merge: required check '$name' is $bucket." >&2
         exit 2
         ;;
     esac
   done <<< "$checks"
+
+  if [[ "$status" -eq 0 ]]; then
+    rm -f "$check_error"
+    return
+  fi
+
+  # GitHub CLI exits 1 when the branch has no checks (or no required checks).
+  # This is not a failed check: GitHub's merge endpoint remains the authority
+  # for any server-enforced branch protection at the commit-bound merge step.
+  if [[ -z "$checks" ]] &&
+     grep -Eq "^no (required )?checks reported on the '.+' branch$" "$check_error"; then
+    cat "$check_error" >&2
+    echo "Warning: GitHub reports no required checks; continuing to the server-enforced merge gate." >&2
+    rm -f "$check_error"
+    return
+  fi
+
+  cat "$check_error" >&2
+  rm -f "$check_error"
+  echo "Could not read required PR checks (gh exit $status)." >&2
+  exit 2
 }
 
 assert_mergeable() {
